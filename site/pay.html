@@ -32,7 +32,9 @@
   .m .n { font-weight:600; flex:1; }
   .m .a { font-variant-numeric:tabular-nums; font-weight:600; }
   .m .go { background:var(--pp); color:#fff; font-size:.8rem; font-weight:700; border-radius:99px; padding:4px 10px; white-space:nowrap; }
+  .m.c { background:var(--mc-bg); border-color:var(--mc-bd); border-left:6px solid var(--mc-bar); }
   .m.done { background:var(--accent-weak); border-color:var(--accent); }
+  .m.c.done { background:var(--mc-bg); border-color:var(--mc-bd); border-left-color:var(--mc-bar); }
   .m.done .go { background:var(--accent); }
   .m:disabled { opacity:.55; cursor:default; }
   .note { color:var(--sub); font-size:.8rem; }
@@ -62,11 +64,26 @@
   <p class="note" id="note" hidden>ボタンを押すと PayPay の請求画面が開きます。支払いが終わったらこのページは閉じて大丈夫です。</p>
 </main>
 <script src="config.js"></script>
+<script src="colors.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const yen = (n) => n.toLocaleString("ja-JP") + "円";
 const el = (tag, cls, text) => { const e = document.createElement(tag);
   if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+/* メンバーカラーを見やすいパステルに（ダークモードでは暗めに） */
+const DARK = matchMedia("(prefers-color-scheme: dark)").matches;
+const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const mix = (c, base, t) => "#" + c.map((v, i) => Math.round(v * (1 - t) + base[i] * t)
+  .toString(16).padStart(2, "0")).join("");
+function paint(btn, name) {
+  const hex = (window.MEMBER_COLORS || {})[name];
+  if (!hex) return;
+  const c = rgb(hex), base = DARK ? [31, 31, 34] : [255, 255, 255];
+  btn.classList.add("c");
+  btn.style.setProperty("--mc-bg", mix(c, base, DARK ? 0.78 : 0.82));
+  btn.style.setProperty("--mc-bd", mix(c, base, DARK ? 0.55 : 0.55));
+  btn.style.setProperty("--mc-bar", mix(c, base, DARK ? 0.2 : 0.25));
+}
 const id = new URLSearchParams(location.search).get("id") || "";
 
 function tap(name) {
@@ -111,6 +128,7 @@ async function load() {
       const btn = el("button", "m" + (done ? " done" : ""));
       btn.append(el("span", "n", m.name), el("span", "a", yen(m.amount)),
         el("span", "go", !m.url ? "準備中" : done ? "支払い済み ✓" : "PayPayで払う"));
+      paint(btn, m.name);
       if (!m.url) btn.disabled = true;
       else btn.onclick = () => {
         if (done && !confirm("支払い済みになっています。もう一度 PayPay を開きますか？")) return;
