@@ -76,6 +76,18 @@
   .chips label:has(input:checked) { background:var(--accent-weak); border-color:var(--accent); color:var(--accent); }
   .chips input { display:none; }
   .form .hint { color:var(--sub); font-size:.8rem; align-self:center; }
+  .form .mode { display:flex; gap:6px; flex-wrap:wrap; }
+  .form .mode label { flex-direction:row; align-items:center; gap:4px; background:var(--bg); border:1px solid var(--line);
+    border-radius:99px; padding:3px 12px; cursor:pointer; color:var(--ink); }
+  .form .mode label:has(input:checked) { background:var(--accent-weak); border-color:var(--accent); color:var(--accent); }
+  .form .mode input { display:none; }
+  .form .per { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:6px 10px; }
+  .form .per label { flex-direction:row; align-items:center; justify-content:space-between; gap:8px; color:var(--ink); }
+  .form .per input { width:90px; }
+  .form .per .payer { color:var(--sub); }
+  details.cadd { border-top:1px solid var(--line); }
+  details.cadd summary { cursor:pointer; padding:8px 16px; font-size:.85rem; color:var(--accent); font-weight:600; }
+  details.cadd .form { padding-top:4px; }
   .tag { font-size:.7rem; font-weight:600; color:var(--accent); background:var(--accent-weak); border-radius:4px; padding:1px 6px; margin-right:6px; }
   .mini { padding:2px 8px; font-size:.75rem; margin-left:6px; }
   .mini.del { background:var(--warn-bg); color:var(--warn); }
@@ -121,15 +133,7 @@
 
   <details class="add" id="addBox">
     <summary>＋ 臨時の請求を追加</summary>
-    <form class="form" id="addForm">
-      <label>日付<input type="date" id="cDate" required></label>
-      <label class="wide">内容<input type="text" id="cTitle" placeholder="例: 打ち上げ代、タクシー代" required></label>
-      <label>金額（合計）<input type="number" id="cAmount" min="1" step="1" required></label>
-      <label>割る人数<input type="number" id="cPeople" min="1" step="1" placeholder="空欄＝選んだ人数"></label>
-      <div class="wide"><div style="color:var(--sub);margin-bottom:4px">メンバー（立て替えた人も含めて選ぶ）</div><div class="chips" id="cMembers"></div></div>
-      <div class="hint wide" id="cPreview"></div>
-      <div class="wide"><button type="submit">追加する</button></div>
-    </form>
+    <div id="addFormBox"></div>
   </details>
 
   <div class="summary" id="summary"></div>
@@ -200,13 +204,13 @@ function saveBill(date, events, owed) {
   const id = billId(date);
   const items = events.filter((e) => !e.received && e.price != null).map((e) => ({
     title: e.title, amount: e.amount, people: e.people || e.members.length,
-    price: OVR[date] ? null : e.price, members: e.members.slice().sort(byFreq) }));
+    price: OVR[date] || isPer(e) ? null : e.price, members: e.members.slice().sort(byFreq) }));
   const live = events.filter((e) => !e.received && e.price != null);
   const members = Object.keys(owed).sort(byFreq).map((m) => ({
     name: m, amount: owed[m], url: getLink(linkKey(date, m, owed[m])),
     // 明細: どの公演の分か（金額修正した日は公演名だけ）
     lines: live.filter((e) => e.members.includes(m))
-               .map((e) => OVR[date] ? { title: e.title } : { title: e.title, price: e.price }),
+               .map((e) => OVR[date] ? { title: e.title } : { title: e.title, price: priceFor(e, m) }),
   }));
   post({ action: "saveBill", bill: { id, date, label: fmtDate(date), items, members } });
   return payUrl(id);
@@ -259,7 +263,16 @@ const saveCustom = () => { try { localStorage.setItem(CKEY, JSON.stringify(CUSTO
 const allEvents = () => EVENTS.concat(CUSTOM.map((c) => ({ ...c, custom: true })));
 
 /* ---------- 集計 ---------- */
+/** その人の1人分（人ごとの金額が決まっている臨時の請求は prices を使う） */
+const priceFor = (ev, m) => ev.prices ? (ev.prices[m] || 0) : ev.price;
+const isPer = (ev) => !!ev.prices;
 function priced(ev) {
+  if (ev.prices) {
+    const members = Object.keys(ev.prices);
+    const amount = members.reduce((s, m) => s + ev.prices[m], 0);
+    return members.length ? { ...ev, members, amount, people: members.length, price: amount }
+                          : { ...ev, members, price: null, issue: "メンバー未入力" };
+  }
   const n = ev.people || ev.members.length;
   if (ev.amount == null) return { ...ev, price: null, issue: "金額未入力" };
   if (!ev.members.length) return { ...ev, price: null, issue: "メンバー未入力" };
@@ -280,7 +293,7 @@ function owedByMember(events, payer, only) {
     if (ev.price == null || ev.received) continue;
     for (const m of ev.members) {
       if (m === payer || (only && m !== only)) continue;
-      owed[m] = (owed[m] || 0) + ev.price;
+      owed[m] = (owed[m] || 0) + priceFor(ev, m);
     }
   }
   return owed;
@@ -325,6 +338,10 @@ function dayMessage(date, events, allOwed, payer, only) {
     if (!billed.length && !OVR[date]) continue;
     const who = billed.length < Object.keys(owed).length ? billed : null;
     if (OVR[date]) { lines.push(`・${ev.title}`); continue; }
+    if (isPer(ev)) {
+      const ps = billed.map((m) => `${m} ${yen(priceFor(ev, m))}`).join("・");
+      lines.push(`・${ev.title}（${ps}）`); continue;
+    }
     lines.push(`・${ev.title}（${yen(ev.price)}/人${who ? "：" + who.join("・") : ""}）`);
   }
   lines.push("");
@@ -406,14 +423,29 @@ function renderByDate(list, events, payer, only, today) {
       if (ev.custom) t.appendChild(el("span", "tag", "臨時"));
       t.append(ev.title);
       const who = partialTargets(ev, owed, payer, only);
-      if (who) t.appendChild(el("span", "target", "対象: " + who.join("・")));
-      const p = el("span", "p", ev.price == null ? ev.issue : `${yen(ev.price)}/人 × ${ev.people || ev.members.length}`);
+      if (who && !isPer(ev)) t.appendChild(el("span", "target", "対象: " + who.join("・")));
+      const p = el("span", "p", ev.price == null ? ev.issue
+        : isPer(ev) ? `合計 ${yen(ev.amount)}（人ごと）` : `${yen(ev.price)}/人 × ${ev.people || ev.members.length}`);
+      if (isPer(ev)) t.appendChild(el("span", "target",
+        ev.members.slice().sort(byFreq).map((m) => `${m} ${yen(ev.prices[m])}`).join("・")));
       if (ev.custom) {
         const tog = el("button", "mini", ev.received ? "未受取に戻す" : "受取済にする");
         tog.onclick = () => { const c = CUSTOM.find((x) => x.id === ev.id); c.received = !c.received; saveCustom(); render(); };
         const edit = el("button", "mini", "金額変更");
         edit.onclick = () => {
           const c = CUSTOM.find((x) => x.id === ev.id);
+          if (c.prices) {
+            const next = {};
+            for (const m of Object.keys(c.prices)) {
+              const v = prompt(`「${c.title}」${m} の金額（0 で対象から外す）`, c.prices[m]);
+              if (v == null) return;
+              const n = Number(String(v).replace(/[,円\s]/g, ""));
+              if (!Number.isInteger(n) || n < 0) { alert("0以上の整数で入力してください"); return; }
+              if (n > 0) next[m] = n;
+            }
+            if (!Object.keys(next).length) { alert("1人以上は金額を入れてください"); return; }
+            c.prices = next; c.members = Object.keys(next); saveCustom(); render(); return;
+          }
           const v = prompt(`「${c.title}」の合計金額`, c.amount);
           if (v == null) return;
           const n = Number(String(v).replace(/[,円\s]/g, ""));
@@ -428,6 +460,7 @@ function renderByDate(list, events, payer, only, today) {
       ul.appendChild(li);
     }
     card.appendChild(ul);
+    card.appendChild(customForm(date, [...new Set(evs.flatMap((e) => e.members))]));
 
     const names = owedNames.sort(byFreq);
     if (names.length) {
@@ -476,7 +509,7 @@ function renderByMember(list, events, payer, only, today) {
       for (const m of ev.members) {
         if (m === payer || (only && m !== only)) continue;
         if (date <= today && isPaid(date, m, owed[m])) continue;
-        (bills[m] ||= []).push(ev);
+        (bills[m] ||= []).push({ ...ev, price: priceFor(ev, m) });
       }
     }
   }
@@ -529,39 +562,124 @@ async function load() {
   render();
 }
 
+/* ---------- 臨時の請求フォーム（上部と各日付カードで共通） ---------- */
+let ALLNAMES = [];
+const OPENFORMS = new Set();          // 再描画しても開いたままにするフォーム
 function buildMemberChips(all) {
-  const box = $("cMembers"), checked = new Set([...box.querySelectorAll("input:checked")].map((i) => i.value));
-  const names = [...new Set(all.concat(CUSTOM.flatMap((c) => c.members)))].sort(byFreq);
-  box.innerHTML = "";
-  for (const m of names) {
-    const lab = el("label"), cb = el("input"); cb.type = "checkbox"; cb.value = m; cb.checked = checked.has(m);
-    cb.onchange = preview; lab.append(cb, m); box.appendChild(lab);
-  }
+  ALLNAMES = all;
+  const box = $("addFormBox");
+  if (!box.firstChild) box.appendChild(customForm(null, [], true));
+  else { const f = box.firstChild; f.replaceWith(customForm(null, [], true, f)); }
 }
 
-function formValues() {
-  const members = [...$("cMembers").querySelectorAll("input:checked")].map((i) => i.value);
-  const amount = Number($("cAmount").value), people = Number($("cPeople").value) || members.length;
-  return { members, amount, people };
+/** date が null なら日付欄つき。preset は最初から選んでおくメンバー */
+function customForm(date, preset, bare, prev) {
+  const key = date || "top";
+  const wrap = bare ? el("div") : el("details", "cadd");
+  if (!bare) {
+    wrap.appendChild(el("summary", "", "＋ この日に臨時の請求を追加"));
+    wrap.open = OPENFORMS.has(key);
+    wrap.ontoggle = () => { wrap.open ? OPENFORMS.add(key) : OPENFORMS.delete(key); };
+  }
+  const form = el("form", "form");
+  const uid = "f" + Math.random().toString(36).slice(2, 8);
+  const payer = $("payer").value;
+
+  let dateIn = null;
+  if (!date) {
+    const lab = el("label", "", "日付"); dateIn = el("input"); dateIn.type = "date"; dateIn.required = true;
+    dateIn.value = todayJST(); lab.appendChild(dateIn); form.appendChild(lab);
+  }
+  const tLab = el("label", "wide", "内容"), title = el("input");
+  title.type = "text"; title.required = true; title.placeholder = "例: 打ち上げ代、タクシー代、ランチ";
+  tLab.appendChild(title); form.appendChild(tLab);
+
+  // 分け方
+  const mode = el("div", "mode wide");
+  const mk = (v, label, on) => { const l = el("label"), r = el("input"); r.type = "radio"; r.name = uid; r.value = v;
+    r.checked = on; r.onchange = sync; l.append(r, label); mode.appendChild(l); return r; };
+  const rEq = mk("eq", "合計を割る", true); mk("per", "人ごとに金額を入れる", false);
+  form.appendChild(mode);
+
+  const aLab = el("label", "", "金額（合計）"), amount = el("input");
+  amount.type = "number"; amount.min = 1; amount.step = 1; amount.oninput = sync; aLab.appendChild(amount);
+  const pLab = el("label", "", "割る人数"), people = el("input");
+  people.type = "number"; people.min = 1; people.step = 1; people.placeholder = "空欄＝選んだ人数"; people.oninput = sync;
+  pLab.appendChild(people);
+  form.append(aLab, pLab);
+
+  const mWrap = el("div", "wide");
+  mWrap.appendChild(el("div", "", "メンバー（立て替えた人も含めて選ぶ）")).style.cssText = "color:var(--sub);margin-bottom:4px";
+  const chips = el("div", "chips"); mWrap.appendChild(chips); form.appendChild(mWrap);
+  const names = [...new Set(ALLNAMES.concat(CUSTOM.flatMap((c) => c.members), preset))].sort(byFreq);
+  const keep = prev ? new Set([...prev.querySelectorAll(".chips input:checked")].map((i) => i.value)) : new Set(preset);
+  for (const m of names) {
+    const lab = el("label"), cb = el("input"); cb.type = "checkbox"; cb.value = m; cb.checked = keep.has(m);
+    cb.onchange = sync; lab.append(cb, m); chips.appendChild(lab);
+  }
+
+  const per = el("div", "per wide"); form.appendChild(per);
+  const perVals = {};
+  const hint = el("div", "hint wide"); form.appendChild(hint);
+  const btnWrap = el("div", "wide"), submit = el("button", "", "追加する"); submit.type = "submit";
+  btnWrap.appendChild(submit); form.appendChild(btnWrap);
+
+  const chosen = () => [...chips.querySelectorAll("input:checked")].map((i) => i.value);
+  function sync() {
+    const eq = rEq.checked, ms = chosen();
+    aLab.hidden = pLab.hidden = !eq; amount.required = eq;
+    per.hidden = eq;
+    if (!eq) {
+      per.innerHTML = "";
+      for (const m of ms) {
+        const lab = el("label"), inp = el("input");
+        inp.type = "number"; inp.min = 0; inp.step = 1; inp.placeholder = "円"; inp.value = perVals[m] ?? "";
+        inp.oninput = () => { perVals[m] = inp.value; sync2(); };
+        lab.append(el("span", m === payer ? "payer" : "", m + (m === payer ? "（立て替え）" : "")), inp);
+        per.appendChild(lab);
+      }
+    }
+    sync2();
+  }
+  function sync2() {
+    const eq = rEq.checked, ms = chosen();
+    if (!ms.length) { hint.textContent = "メンバーを選んでください"; return; }
+    if (eq) {
+      const a = Number(amount.value), n = Number(people.value) || ms.length;
+      hint.textContent = a && n ? `1人あたり ${yen(Math.ceil(a / n))}（${n}人で割る）` : "";
+    } else {
+      const total = ms.reduce((s, m) => s + (Number(perVals[m]) || 0), 0);
+      const billed = ms.filter((m) => m !== payer).reduce((s, m) => s + (Number(perVals[m]) || 0), 0);
+      hint.textContent = `合計 ${yen(total)}（請求するのは ${yen(billed)}。立て替えた人の分は請求しません）`;
+    }
+  }
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const ms = chosen();
+    if (!ms.length) { alert("メンバーを1人以上選んでください"); return; }
+    const base = { id: Date.now().toString(36), title: title.value.trim(), date: date || dateIn.value, received: false };
+    if (rEq.checked) {
+      CUSTOM.push({ ...base, amount: Number(amount.value), people: Number(people.value) || null, members: ms });
+    } else {
+      const prices = {};
+      for (const m of ms) {
+        const v = Number(perVals[m]);
+        if (perVals[m] !== "" && perVals[m] != null && (!Number.isInteger(v) || v < 0)) { alert(`${m} の金額は0以上の整数で入力してください`); return; }
+        if (v > 0) prices[m] = v;
+      }
+      if (!Object.keys(prices).length) { alert("1人以上は金額を入れてください"); return; }
+      CUSTOM.push({ ...base, prices, members: Object.keys(prices) });
+    }
+    saveCustom();
+    title.value = ""; amount.value = ""; people.value = "";
+    for (const k in perVals) delete perVals[k];
+    if (!date) chips.querySelectorAll("input").forEach((i) => i.checked = false);
+    sync(); render();
+  };
+  sync();
+  wrap.appendChild(form);
+  return wrap;
 }
-function preview() {
-  const { members, amount, people } = formValues();
-  $("cPreview").textContent = amount && people ? `1人あたり ${yen(Math.ceil(amount / people))}（${people}人で割る）`
-    : members.length ? "" : "メンバーを選んでください";
-}
-["cAmount", "cPeople"].forEach((id) => $(id).oninput = preview);
-$("cDate").value = todayJST();
-$("addForm").onsubmit = (e) => {
-  e.preventDefault();
-  const { members, amount, people } = formValues();
-  if (!members.length) { alert("メンバーを1人以上選んでください"); return; }
-  CUSTOM.push({ id: Date.now().toString(36), title: $("cTitle").value.trim(), date: $("cDate").value,
-                amount, people: Number($("cPeople").value) || null, members, received: false });
-  saveCustom();
-  $("cTitle").value = ""; $("cAmount").value = ""; $("cPeople").value = "";
-  $("cMembers").querySelectorAll("input").forEach((i) => i.checked = false);
-  preview(); render();
-};
 
 document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
   VIEW = b.dataset.view;
