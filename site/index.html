@@ -86,6 +86,7 @@
   .who button.paid-tog.on { background:var(--accent-weak); border-color:var(--accent); color:var(--accent); }
   .who button.paid-tog.on .amt { text-decoration:line-through; opacity:.7; }
   .who button.paid-tog .mk { display:inline-block; width:1.1em; }
+  .who button.paid-tog .via { margin-left:6px; font-size:.68rem; font-weight:700; color:#fff; background:#ff0033; border-radius:4px; padding:0 4px; }
   .card header .sub { font-size:.75rem; color:var(--sub); font-weight:400; margin-left:6px; }
   .pp { padding:4px 16px 4px; border-top:1px solid var(--line); }
   .pp summary { cursor:pointer; font-size:.85rem; color:var(--sub); padding:6px 0; }
@@ -159,16 +160,50 @@ function buildFreq() {
 }
 const byFreq = (a, b) => (FREQ[b] || 0) - (FREQ[a] || 0) || byJa(a, b);
 
-/* ---------- 回収チェック（日付＋人ごと、このブラウザに保存） ---------- */
-const PKEY = "collected";
+/* ---------- 回収チェック（GAS に保存して全端末で共有） ---------- */
+const PKEY = "collected";            // 以前このブラウザだけに保存していた分（読むだけ）
 let PAID = {};
 try { PAID = JSON.parse(localStorage.getItem(PKEY) || "{}"); } catch { PAID = {}; }
+let SPAID = {};                      // サーバー側 { "日付|名前": {amount, at, by} }
 const paidKey = (date, name) => `${date}|${name}`;
+const paidInfo = (date, name) => SPAID[paidKey(date, name)] || null;
 /** 回収済みとして記録した金額が、今の請求額以上なら回収済み */
-const isPaid = (date, name, amount) => (PAID[paidKey(date, name)] || 0) >= amount;
+const isPaid = (date, name, amount) =>
+  ((paidInfo(date, name) || {}).amount || PAID[paidKey(date, name)] || 0) >= amount;
+/** GAS への書き込み（応答は読まない） */
+function post(body) {
+  return fetch(window.API_URL, { method: "POST", mode: "no-cors", keepalive: true,
+    headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body) }).catch(() => {});
+}
 function setPaid(date, name, amount, on) {
-  if (on) PAID[paidKey(date, name)] = amount; else delete PAID[paidKey(date, name)];
+  const k = paidKey(date, name);
+  if (on) SPAID[k] = { amount, by: "manual" }; else { delete SPAID[k]; delete PAID[k]; }
   try { localStorage.setItem(PKEY, JSON.stringify(PAID)); } catch {}
+  post({ action: "setPaid", date, name, amount, on });
+}
+
+/* ---------- 支払いページ（日付ごとに ID をこのブラウザで固定） ---------- */
+const BKEY = "billIds";
+let BILLIDS = {};
+try { BILLIDS = JSON.parse(localStorage.getItem(BKEY) || "{}"); } catch { BILLIDS = {}; }
+function billId(date) {
+  if (!BILLIDS[date]) {
+    const r = crypto.getRandomValues(new Uint8Array(9));
+    BILLIDS[date] = btoa(String.fromCharCode(...r)).replace(/\+/g, "-").replace(/\//g, "_");
+    try { localStorage.setItem(BKEY, JSON.stringify(BILLIDS)); } catch {}
+  }
+  return BILLIDS[date];
+}
+const payUrl = (id) => new URL("pay.html?id=" + id, location.href).href;
+/** その日の請求内容を GAS に保存して、支払いページの URL を返す */
+function saveBill(date, events, owed) {
+  const id = billId(date);
+  const items = events.filter((e) => !e.received && e.price != null)
+    .map((e) => OVR[date] ? e.title : `${e.title}（${yen(e.price)}/人）`);
+  const members = Object.keys(owed).sort(byFreq)
+    .map((m) => ({ name: m, amount: owed[m], url: getLink(linkKey(date, m, owed[m])) }));
+  post({ action: "saveBill", bill: { id, date, label: fmtDate(date), items, members } });
+  return payUrl(id);
 }
 /** owed から回収済みの人を除いたもの */
 function openOwed(date, owed) {
@@ -189,7 +224,7 @@ const setLink = (k, v) => { if (v) LINKS[k] = v; else delete LINKS[k];
 const isUrl = (v) => /^https?:\/\/\S+$/.test(v);
 
 /** 名前と金額のリストから、PayPayリンクの入力欄を作る */
-function paypayBox(rows, open) {
+function paypayBox(rows, open, onChange) {
   const d = el("details", "pp"); d.open = open;
   const sm = el("summary"); d.appendChild(sm);
   const refresh = () => { const n = rows.filter((r) => getLink(r.key)).length;
@@ -199,7 +234,7 @@ function paypayBox(rows, open) {
     const row = el("div", "pprow"), inp = el("input");
     inp.type = "url"; inp.placeholder = "アプリで作ったリンクを貼り付け"; inp.value = getLink(r.key);
     const mark = () => { inp.className = !inp.value ? "" : isUrl(inp.value.trim()) ? "set" : "bad"; };
-    inp.onchange = () => { const v = inp.value.trim(); setLink(r.key, isUrl(v) ? v : ""); mark(); refresh(); };
+    inp.onchange = () => { const v = inp.value.trim(); setLink(r.key, isUrl(v) ? v : ""); mark(); refresh(); if (onChange) onChange(); };
     mark();
     row.append(el("span", "n", `${r.name} ${yen(r.amount)}`), inp);
     d.appendChild(row);
@@ -287,11 +322,8 @@ function dayMessage(date, events, allOwed, payer, only) {
     lines.push(`・${ev.title}（${yen(ev.price)}/人${who ? "：" + who.join("・") : ""}）`);
   }
   lines.push("");
-  for (const m of Object.keys(owed).sort(byFreq)) {
-    lines.push(`${m}：${yen(owed[m])}`);
-    const url = getLink(linkKey(date, m, owed[m]));
-    if (url) lines.push(url);
-  }
+  for (const m of Object.keys(owed).sort(byFreq)) lines.push(`${m}：${yen(owed[m])}`);
+  lines.push("", "▼お支払いはこちら（自分の名前のボタンから PayPay へ）", saveBill(date, events, allOwed));
   return lines.join("\n");
 }
 
@@ -399,15 +431,18 @@ function renderByDate(list, events, payer, only, today) {
         const paid = !(m in open);
         const b = el("button", "paid-tog" + (paid ? " on" : ""));
         b.type = "button"; b.title = paid ? "タップで未回収に戻す" : "タップで回収済みにする";
+        const viaPP = paid && (paidInfo(date, m) || {}).by === "paypay";
         b.append(el("span", "mk", paid ? "✓" : "○"), `${m} `, el("span", "amt", yen(owed[m])));
+        if (viaPP) { b.appendChild(el("span", "via", "PayPay")); b.title = "請求ページで PayPay ボタンが押されました（タップで未回収に戻す）"; }
         b.onclick = () => { setPaid(date, m, owed[m], !paid); render(); };
         who.appendChild(b);
       }
-      if (!isFuture) who.appendChild(el("span", "hint", "名前をタップすると回収済みにできます"));
+      if (!isFuture) who.appendChild(el("span", "hint", "名前をタップすると回収済みにできます。請求ページで PayPay ボタンが押されると自動で ✓ になります"));
       card.appendChild(who);
       if (!isFuture && openNames.length) {
         const on = openNames.sort(byFreq);
-        card.appendChild(paypayBox(on.map((m) => ({ name: m, amount: open[m], key: linkKey(date, m, open[m]) })), false));
+        card.appendChild(paypayBox(on.map((m) => ({ name: m, amount: open[m], key: linkKey(date, m, open[m]) })), false,
+          () => { if (BILLIDS[date]) saveBill(date, evs, owed); }));
         const f = el("footer"); f.appendChild(copyButton("この日の請求文をコピー", () => dayMessage(date, evs, owed, payer, only)));
         card.appendChild(f);
       }
@@ -465,6 +500,7 @@ async function load() {
     const data = await res.json();
     if (data.error) throw new Error(data.error);
     EVENTS = data.events;
+    SPAID = data.paid || {};
     $("meta").textContent = `取得: ${data.updated.replace("T", " ")}（全 ${EVENTS.length} 件）`;
   } catch (e) {
     $("meta").textContent = "";
