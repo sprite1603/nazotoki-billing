@@ -198,10 +198,16 @@ const payUrl = (id) => new URL("pay.html?id=" + id, location.href).href;
 /** その日の請求内容を GAS に保存して、支払いページの URL を返す */
 function saveBill(date, events, owed) {
   const id = billId(date);
-  const items = events.filter((e) => !e.received && e.price != null)
-    .map((e) => OVR[date] ? e.title : `${e.title}（${yen(e.price)}/人）`);
-  const members = Object.keys(owed).sort(byFreq)
-    .map((m) => ({ name: m, amount: owed[m], url: getLink(linkKey(date, m, owed[m])) }));
+  const items = events.filter((e) => !e.received && e.price != null).map((e) => ({
+    title: e.title, amount: e.amount, people: e.people || e.members.length,
+    price: OVR[date] ? null : e.price, members: e.members.slice().sort(byFreq) }));
+  const live = events.filter((e) => !e.received && e.price != null);
+  const members = Object.keys(owed).sort(byFreq).map((m) => ({
+    name: m, amount: owed[m], url: getLink(linkKey(date, m, owed[m])),
+    // 明細: どの公演の分か（金額修正した日は公演名だけ）
+    lines: live.filter((e) => e.members.includes(m))
+               .map((e) => OVR[date] ? { title: e.title } : { title: e.title, price: e.price }),
+  }));
   post({ action: "saveBill", bill: { id, date, label: fmtDate(date), items, members } });
   return payUrl(id);
 }

@@ -36,6 +36,20 @@
   .m.done .go { background:var(--accent); }
   .m:disabled { opacity:.55; cursor:default; }
   .note { color:var(--sub); font-size:.8rem; }
+  h2 { font-size:.95rem; margin:20px 0 8px; color:var(--sub); font-weight:600; }
+  .ev { padding:8px 0; border-top:1px solid var(--line); font-size:.9rem; }
+  .ev:first-child { border-top:0; }
+  .ev .row { display:flex; justify-content:space-between; gap:12px; }
+  .ev .t { font-weight:600; }
+  .ev .p { font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .ev .w { color:var(--sub); font-size:.78rem; }
+  .mw { margin-bottom:10px; }
+  .mw .m { margin-bottom:0; }
+  .mw details { font-size:.82rem; color:var(--sub); padding:2px 16px 0; }
+  .mw details summary { cursor:pointer; padding:4px 0; }
+  .mw details li { display:flex; justify-content:space-between; gap:12px; }
+  .mw details ul { list-style:none; margin:0; padding:0 0 4px; }
+  .mw .sum { border-top:1px dashed var(--line); margin-top:2px; padding-top:2px; font-weight:600; color:var(--ink); }
   .err { color:#c0392b; }
 </style>
 </head>
@@ -75,9 +89,22 @@ async function load() {
     $("sub").textContent = "自分の名前のボタンを押してください";
 
     if (b.items && b.items.length) {
-      const c = el("div", "card"), ul = el("ul");
-      b.items.forEach((t) => ul.appendChild(el("li", "", t)));
-      c.appendChild(ul); $("items").appendChild(c);
+      $("items").appendChild(el("h2", "", "明細"));
+      const c = el("div", "card");
+      for (const it of b.items) {
+        if (typeof it === "string") { c.appendChild(el("div", "ev", it)); continue; }
+        const d = el("div", "ev"), row = el("div", "row");
+        row.append(el("span", "t", it.title),
+          el("span", "p", it.price != null ? `${yen(it.price)}/人` : ""));
+        d.appendChild(row);
+        const info = [];
+        if (it.amount != null) info.push(`合計 ${yen(it.amount)} ÷ ${it.people}人`);
+        if (it.members && it.members.length) info.push(it.members.join("・"));
+        d.appendChild(el("div", "w", info.join("　")));
+        c.appendChild(d);
+      }
+      $("items").appendChild(c);
+      $("members").appendChild(el("h2", "", "お支払い"));
     }
     for (const m of b.members) {
       const done = paid[m.name] && paid[m.name].amount >= m.amount;
@@ -91,7 +118,19 @@ async function load() {
         btn.classList.add("done"); btn.querySelector(".go").textContent = "PayPayを開いています…";
         setTimeout(() => { location.href = m.url; }, 250);
       };
-      $("members").appendChild(btn);
+      const wrap = el("div", "mw"); wrap.appendChild(btn);
+      if (m.lines && m.lines.length) {
+        const det = el("details"), ul = el("ul");
+        det.appendChild(el("summary", "", "内訳を見る"));
+        for (const l of m.lines) {
+          const li = el("li"); li.append(el("span", "", l.title), el("span", "", l.price != null ? yen(l.price) : ""));
+          ul.appendChild(li);
+        }
+        const tot = el("li", "sum"); tot.append(el("span", "", "合計"), el("span", "", yen(m.amount)));
+        if (m.lines.some((l) => l.price == null)) tot.firstChild.textContent = "合計（金額は調整済み）";
+        ul.appendChild(tot); det.appendChild(ul); wrap.appendChild(det);
+      }
+      $("members").appendChild(wrap);
     }
     $("note").hidden = false;
   } catch (e) {
