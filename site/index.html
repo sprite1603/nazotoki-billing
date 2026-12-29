@@ -137,6 +137,7 @@
 </main>
 
 <script src="config.js"></script>
+<script src="overrides.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const yen = (n) => n.toLocaleString("ja-JP") + "円";
@@ -244,6 +245,17 @@ function owedByMember(events, payer, only) {
   return owed;
 }
 
+/** 1日分の請求額。overrides.js に修正があればそちらを使う */
+const OVR = window.OVERRIDES || {};
+function dayOwed(date, events, payer, only) {
+  const o = OVR[date];
+  if (!o) return owedByMember(events, payer, only);
+  if (events.length && events.every((e) => e.received)) return {};
+  const r = {};
+  for (const [m, v] of Object.entries(o)) if (m !== payer && (!only || m === only)) r[m] = v;
+  return r;
+}
+
 /* ---------- コピー ---------- */
 function copyButton(label, getText) {
   const b = el("button", "", label);
@@ -269,8 +281,9 @@ function dayMessage(date, events, allOwed, payer, only) {
   for (const ev of events) {
     if (ev.price == null || ev.received) continue;
     const billed = ev.members.filter((m) => m in owed).sort(byFreq);
-    if (!billed.length) continue;
+    if (!billed.length && !OVR[date]) continue;
     const who = billed.length < Object.keys(owed).length ? billed : null;
+    if (OVR[date]) { lines.push(`・${ev.title}`); continue; }
     lines.push(`・${ev.title}（${yen(ev.price)}/人${who ? "：" + who.join("・") : ""}）`);
   }
   lines.push("");
@@ -303,7 +316,7 @@ function render() {
   for (const ev of events) if (ev.date <= today) (days[ev.date] ||= []).push(ev);
   const owedAll = {};
   for (const [d, evs] of Object.entries(days))
-    for (const [m, v] of Object.entries(openOwed(d, owedByMember(evs, payer, only)))) owedAll[m] = (owedAll[m] || 0) + v;
+    for (const [m, v] of Object.entries(openOwed(d, dayOwed(d, evs, payer, only)))) owedAll[m] = (owedAll[m] || 0) + v;
   const grand = Object.values(owedAll).reduce((s, v) => s + v, 0);
   $("summary").innerHTML = "";
   const s1 = el("div", "", "未回収の合計"); s1.appendChild(el("b", "", yen(grand)));
@@ -327,7 +340,7 @@ function renderByDate(list, events, payer, only, today) {
   for (const ev of events) (days[ev.date] ||= []).push(ev);
   for (const date of Object.keys(days).sort().reverse()) {
     const evs = days[date];
-    const owed = owedByMember(evs, payer, only);
+    const owed = dayOwed(date, evs, payer, only);
     const open = openOwed(date, owed);
     const owedNames = Object.keys(owed), openNames = Object.keys(open);
     const total = Object.values(open).reduce((s, v) => s + v, 0);
@@ -345,6 +358,7 @@ function renderByDate(list, events, payer, only, today) {
     const tot = el("span", "total", total ? yen(total) : "");
     if (total && openNames.length < owedNames.length) tot.appendChild(el("span", "sub", "未回収"));
     head.append(h2, tot);
+    if (OVR[date]) h2.appendChild(el("span", "badge future", "金額修正"));
     card.appendChild(head);
 
     const ul = el("ul", "events");
@@ -407,7 +421,15 @@ function renderByMember(list, events, payer, only, today) {
   for (const ev of events) (days[ev.date] ||= []).push(ev);
   const bills = {};
   for (const [date, evs] of Object.entries(days)) {
-    const owed = owedByMember(evs, payer, only);
+    const owed = dayOwed(date, evs, payer, only);
+    if (OVR[date]) {
+      const title = evs.filter((e) => !e.received).map((e) => e.title).join("・");
+      for (const [m, v] of Object.entries(owed)) {
+        if (date <= today && isPaid(date, m, v)) continue;
+        (bills[m] ||= []).push({ date, title, price: v });
+      }
+      continue;
+    }
     for (const ev of evs) {
       if (ev.price == null || ev.received) continue;
       for (const m of ev.members) {
