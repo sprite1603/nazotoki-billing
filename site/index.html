@@ -54,7 +54,7 @@
   .events li.done .t { color:var(--done); text-decoration:line-through; }
   .events li.ng .p { color:var(--warn); }
   .who { display:flex; flex-wrap:wrap; gap:6px; padding:10px 16px 4px; border-top:1px solid var(--line); }
-  .who span { background:var(--bg); border:1px solid var(--line); border-radius:99px; padding:2px 10px; font-size:.85rem; font-variant-numeric:tabular-nums; }
+  .who > span:not(.hint) { background:var(--bg); border:1px solid var(--line); border-radius:99px; padding:2px 10px; font-size:.85rem; font-variant-numeric:tabular-nums; }
   .card footer { padding:8px 16px 14px; }
   button { font:inherit; border:0; border-radius:8px; padding:8px 14px; cursor:pointer;
            background:var(--accent-weak); color:var(--accent); font-weight:600; }
@@ -80,6 +80,13 @@
   .mini { padding:2px 8px; font-size:.75rem; margin-left:6px; }
   .mini.del { background:var(--warn-bg); color:var(--warn); }
   .target { display:block; font-size:.78rem; color:var(--sub); }
+  .who .hint { width:100%; font-size:.75rem; color:var(--sub); background:none; border:0; padding:0; }
+  .who button.paid-tog { background:var(--bg); border:1px solid var(--line); border-radius:99px; padding:2px 10px;
+    font-size:.85rem; font-weight:500; color:var(--ink); font-variant-numeric:tabular-nums; }
+  .who button.paid-tog.on { background:var(--accent-weak); border-color:var(--accent); color:var(--accent); }
+  .who button.paid-tog.on .amt { text-decoration:line-through; opacity:.7; }
+  .who button.paid-tog .mk { display:inline-block; width:1.1em; }
+  .card header .sub { font-size:.75rem; color:var(--sub); font-weight:400; margin-left:6px; }
   .pp { padding:4px 16px 4px; border-top:1px solid var(--line); }
   .pp summary { cursor:pointer; font-size:.85rem; color:var(--sub); padding:6px 0; }
   .pp summary .cnt { color:var(--accent); font-weight:600; }
@@ -142,6 +149,33 @@ const el = (tag, cls, text) => { const e = document.createElement(tag);
   if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
 let EVENTS = [], VIEW = "date";
+
+/* ---------- メンバーの並び順（よく出てくる順） ---------- */
+let FREQ = {};
+function buildFreq() {
+  FREQ = {};
+  for (const ev of EVENTS) for (const m of ev.members) FREQ[m] = (FREQ[m] || 0) + 1;
+}
+const byFreq = (a, b) => (FREQ[b] || 0) - (FREQ[a] || 0) || byJa(a, b);
+
+/* ---------- 回収チェック（日付＋人ごと、このブラウザに保存） ---------- */
+const PKEY = "collected";
+let PAID = {};
+try { PAID = JSON.parse(localStorage.getItem(PKEY) || "{}"); } catch { PAID = {}; }
+const paidKey = (date, name) => `${date}|${name}`;
+/** 回収済みとして記録した金額が、今の請求額以上なら回収済み */
+const isPaid = (date, name, amount) => (PAID[paidKey(date, name)] || 0) >= amount;
+function setPaid(date, name, amount, on) {
+  if (on) PAID[paidKey(date, name)] = amount; else delete PAID[paidKey(date, name)];
+  try { localStorage.setItem(PKEY, JSON.stringify(PAID)); } catch {}
+}
+/** owed から回収済みの人を除いたもの */
+function openOwed(date, owed) {
+  const o = {};
+  for (const [m, v] of Object.entries(owed)) if (!isPaid(date, m, v)) o[m] = v;
+  return o;
+}
+
 
 /* ---------- PayPay 請求リンク（人＋金額ごとに保存） ---------- */
 const LKEY = "paypayLinks";
@@ -226,18 +260,21 @@ function copyButton(label, getText) {
 function partialTargets(ev, owed, payer, only) {
   if (ev.price == null || ev.received) return null;
   const billed = ev.members.filter((m) => m !== payer && (!only || m === only));
-  return billed.length && billed.length < Object.keys(owed).length ? billed.sort(byJa) : null;
+  return billed.length && billed.length < Object.keys(owed).length ? billed.sort(byFreq) : null;
 }
 
-function dayMessage(date, events, owed, payer, only) {
+function dayMessage(date, events, allOwed, payer, only) {
+  const owed = openOwed(date, allOwed);
   const lines = [`【${fmtDate(date)} 謎解き代金】`];
   for (const ev of events) {
     if (ev.price == null || ev.received) continue;
-    const who = partialTargets(ev, owed, payer, only);
+    const billed = ev.members.filter((m) => m in owed).sort(byFreq);
+    if (!billed.length) continue;
+    const who = billed.length < Object.keys(owed).length ? billed : null;
     lines.push(`・${ev.title}（${yen(ev.price)}/人${who ? "：" + who.join("・") : ""}）`);
   }
   lines.push("");
-  for (const m of Object.keys(owed).sort(byJa)) {
+  for (const m of Object.keys(owed).sort(byFreq)) {
     lines.push(`${m}：${yen(owed[m])}`);
     const url = getLink(linkKey(date, m, owed[m]));
     if (url) lines.push(url);
@@ -262,10 +299,14 @@ function render() {
 
   const warnings = events.filter((e) => e.issue && !e.received && e.date <= today)
                          .map((e) => `${e.issue}: ${fmtDate(e.date)} ${e.title}`);
-  const owedAll = owedByMember(events.filter((e) => e.date <= today), payer, only);
+  const days = {};
+  for (const ev of events) if (ev.date <= today) (days[ev.date] ||= []).push(ev);
+  const owedAll = {};
+  for (const [d, evs] of Object.entries(days))
+    for (const [m, v] of Object.entries(openOwed(d, owedByMember(evs, payer, only)))) owedAll[m] = (owedAll[m] || 0) + v;
   const grand = Object.values(owedAll).reduce((s, v) => s + v, 0);
   $("summary").innerHTML = "";
-  const s1 = el("div", "", "未受取の合計"); s1.appendChild(el("b", "", yen(grand)));
+  const s1 = el("div", "", "未回収の合計"); s1.appendChild(el("b", "", yen(grand)));
   const s2 = el("div", "", "請求する人数"); s2.appendChild(el("b", "", Object.keys(owedAll).length + "人"));
   $("summary").append(s1, s2);
 
@@ -287,16 +328,23 @@ function renderByDate(list, events, payer, only, today) {
   for (const date of Object.keys(days).sort().reverse()) {
     const evs = days[date];
     const owed = owedByMember(evs, payer, only);
-    const total = Object.values(owed).reduce((s, v) => s + v, 0);
+    const open = openOwed(date, owed);
+    const owedNames = Object.keys(owed), openNames = Object.keys(open);
+    const total = Object.values(open).reduce((s, v) => s + v, 0);
     const allReceived = evs.every((e) => e.received), someReceived = evs.some((e) => e.received);
     const isFuture = date > today;
+    const allPaid = !isFuture && owedNames.length > 0 && openNames.length === 0;
+    if (allPaid && $("unpaid").checked) continue;
 
-    const card = el("section", "card" + (allReceived ? " received" : ""));
+    const card = el("section", "card" + (allReceived || allPaid ? " received" : ""));
     const head = el("header"), h2 = el("h2", "", fmtDate(date));
     h2.appendChild(isFuture ? el("span", "badge future", "予定")
-      : allReceived ? el("span", "badge ok", "受取済")
+      : allReceived || allPaid ? el("span", "badge ok", allPaid ? "回収済" : "受取済")
+      : openNames.length < owedNames.length ? el("span", "badge", `回収 ${owedNames.length - openNames.length}/${owedNames.length}`)
       : el("span", "badge", someReceived ? "一部未受取" : "未受取"));
-    head.append(h2, el("span", "total", total ? yen(total) : ""));
+    const tot = el("span", "total", total ? yen(total) : "");
+    if (total && openNames.length < owedNames.length) tot.appendChild(el("span", "sub", "未回収"));
+    head.append(h2, tot);
     card.appendChild(head);
 
     const ul = el("ul", "events");
@@ -329,13 +377,23 @@ function renderByDate(list, events, payer, only, today) {
     }
     card.appendChild(ul);
 
-    const names = Object.keys(owed).sort(byJa);
+    const names = owedNames.sort(byFreq);
     if (names.length) {
       const who = el("div", "who");
-      for (const m of names) who.appendChild(el("span", "", `${m} ${yen(owed[m])}`));
+      for (const m of names) {
+        if (isFuture) { who.appendChild(el("span", "", `${m} ${yen(owed[m])}`)); continue; }
+        const paid = !(m in open);
+        const b = el("button", "paid-tog" + (paid ? " on" : ""));
+        b.type = "button"; b.title = paid ? "タップで未回収に戻す" : "タップで回収済みにする";
+        b.append(el("span", "mk", paid ? "✓" : "○"), `${m} `, el("span", "amt", yen(owed[m])));
+        b.onclick = () => { setPaid(date, m, owed[m], !paid); render(); };
+        who.appendChild(b);
+      }
+      if (!isFuture) who.appendChild(el("span", "hint", "名前をタップすると回収済みにできます"));
       card.appendChild(who);
-      if (!isFuture) {
-        card.appendChild(paypayBox(names.map((m) => ({ name: m, amount: owed[m], key: linkKey(date, m, owed[m]) })), false));
+      if (!isFuture && openNames.length) {
+        const on = openNames.sort(byFreq);
+        card.appendChild(paypayBox(on.map((m) => ({ name: m, amount: open[m], key: linkKey(date, m, open[m]) })), false));
         const f = el("footer"); f.appendChild(copyButton("この日の請求文をコピー", () => dayMessage(date, evs, owed, payer, only)));
         card.appendChild(f);
       }
@@ -345,15 +403,22 @@ function renderByDate(list, events, payer, only, today) {
 }
 
 function renderByMember(list, events, payer, only, today) {
+  const days = {};
+  for (const ev of events) (days[ev.date] ||= []).push(ev);
   const bills = {};
-  for (const ev of events) {
-    if (ev.price == null || ev.received) continue;
-    for (const m of ev.members) {
-      if (m === payer || (only && m !== only)) continue;
-      (bills[m] ||= []).push(ev);
+  for (const [date, evs] of Object.entries(days)) {
+    const owed = owedByMember(evs, payer, only);
+    for (const ev of evs) {
+      if (ev.price == null || ev.received) continue;
+      for (const m of ev.members) {
+        if (m === payer || (only && m !== only)) continue;
+        if (date <= today && isPaid(date, m, owed[m])) continue;
+        (bills[m] ||= []).push(ev);
+      }
     }
   }
-  for (const name of Object.keys(bills).sort(byJa)) {
+  for (const name of Object.keys(bills).sort(byFreq)) {
+    bills[name].sort((a, b) => a.date.localeCompare(b.date));
     const items = bills[name];
     const total = items.reduce((s, i) => s + i.price, 0);
     const card = el("section", "card");
@@ -387,7 +452,8 @@ async function load() {
   }
   $("reload").hidden = false;
 
-  const all = [...new Set(EVENTS.flatMap((e) => e.members))].sort(byJa);
+  buildFreq();
+  const all = [...new Set(EVENTS.flatMap((e) => e.members))].sort(byFreq);
   const payerSel = $("payer"), memberSel = $("member");
   const prevPayer = payerSel.value, prevMember = memberSel.value;
   payerSel.innerHTML = ""; memberSel.innerHTML = '<option value="">全員</option>';
@@ -401,7 +467,7 @@ async function load() {
 
 function buildMemberChips(all) {
   const box = $("cMembers"), checked = new Set([...box.querySelectorAll("input:checked")].map((i) => i.value));
-  const names = [...new Set(all.concat(CUSTOM.flatMap((c) => c.members)))].sort(byJa);
+  const names = [...new Set(all.concat(CUSTOM.flatMap((c) => c.members)))].sort(byFreq);
   box.innerHTML = "";
   for (const m of names) {
     const lab = el("label"), cb = el("input"); cb.type = "checkbox"; cb.value = m; cb.checked = checked.has(m);
